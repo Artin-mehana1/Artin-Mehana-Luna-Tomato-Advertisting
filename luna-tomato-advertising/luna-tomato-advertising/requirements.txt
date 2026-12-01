@@ -1,0 +1,8 @@
+numpy>=1.24
+matplotlib>=3.7
+# Opsionale (vetëm për plot_orbits / propagate_orbit të UDP-së zyrtare; fitness nuk e kërkon):
+# heyoka
+# Opsionale (nëse do të provosh algoritme të Pygmo-s mbi UDP-në):
+# pygmo
+# Për testet:
+pytest>=7
