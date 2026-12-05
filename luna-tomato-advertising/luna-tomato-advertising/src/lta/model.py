@@ -38,7 +38,10 @@ class Group:
 
 
 class FastModel:
-    def __init__(self, udp):
+    def __init__(self, udp, pool="aligned", off_max=5, on_min=25):
+        """pool: "aligned" (kuti të përputhura me qelizat), "clean" (të gjitha fazat me rezolucion ~1 kampion,
+        të filtruara: <= off_max kampione OFF të mbuluar dhe >= on_min kampione ON të mbuluar) ose "both"."""
+        self.pool, self.off_max, self.on_min = pool, off_max, on_min
         self.udp = udp
         self.T = len(udp.t)
         self.dt_nd = udp.dt * 86400.0 / udp.TU
@@ -49,6 +52,9 @@ class FastModel:
         self.n_orbits = udp.num_orbits
         self._build_orbits()
         self._build_cells()
+        tg = self.target.astype(np.int32)
+        self._p_on = np.concatenate([[0], np.cumsum(tg)])
+        self._p_off = np.concatenate([[0], np.cumsum(1 - tg)])
         self._build_candidates()
 
     # ------------------------------------------------------------------ orbitat
@@ -120,11 +126,33 @@ class FastModel:
             out.append(ph[(ph >= 0) & (ph < TWO_PI)])
         return np.concatenate(out)
 
+    def _clean_phases(self, p1, p2):
+        """Të gjitha fazat (hap ~1 kampion për kutinë më të shpejtë) me pak kuti të rreme dhe shumë të sakta."""
+        T, W = self.T, self.W
+        n = int(np.ceil(p1)) * 2 if p2 is None else int(np.ceil(TWO_PI * max(p2, p1 / TWO_PI)))
+        ph = np.linspace(0.0, TWO_PI, n, endpoint=False)
+        on = off = 0
+        for c, p in ((1.0 - ph / TWO_PI) * p1, p1), (None if p2 is None else (ph + np.pi) * p2, p2):
+            if c is None:
+                continue
+            st = self._starts(c, p)
+            s_, e_ = np.clip(st, 0, T), np.clip(st + W, 0, T)
+            on = on + (self._p_on[e_] - self._p_on[s_]).sum(1)
+            off = off + (self._p_off[e_] - self._p_off[s_]).sum(1)
+        return ph[(off <= self.off_max) & (on >= self.on_min)]
+
     def _build_candidates(self):
         W = self.W
         buckets = {}
         for o, (fam, g, p1, p2) in enumerate(self.orbits):
-            ph = self._aligned_phases(p1, p2)
+            parts = []
+            if self.pool in ("aligned", "both"):
+                parts.append(self._aligned_phases(p1, p2))
+            if self.pool in ("clean", "both"):
+                parts.append(self._clean_phases(p1, p2))
+            ph = np.concatenate(parts)
+            if len(ph) == 0:
+                continue
             s1 = self._starts((1.0 - ph / TWO_PI) * p1, p1)
             s2 = None if p2 is None else self._starts((ph + np.pi) * p2, p2)
             key = (s1.shape[1], 0 if s2 is None else s2.shape[1])
