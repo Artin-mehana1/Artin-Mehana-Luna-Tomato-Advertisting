@@ -1,95 +1,80 @@
 #!/usr/bin/env python3
-"""Ekzekuton zgjidhësin (ILS) me disa fara në paralel dhe ruan zgjidhjen më të mirë.
+"""Metoda më e fortë: mbledh kolona nga shumë ILS të pavarur, pastaj i bashkon me MILP (HiGHS).
 
-Shembull:
-    python scripts/solve.py --time 600 --seeds 0 1 --workers 2
+    python scripts/solve_pool.py --rounds 3 --collect-time 600 --merge-time 900 --workers 2
+
+Çdo raund: (1) `workers` procese mbledhin kolona për `collect-time` sekonda; (2) MILP kërkon K-1 anije mbi gjithë kolonat e
+mbledhura deri tani (nisur nga zgjidhja më e mirë aktuale); nëse gjen, e ruan dhe vazhdon me K-2 e kështu me radhë.
 """
 import argparse
 import json
 import sys
+import time
 from multiprocessing import Pool
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import numpy as np  # noqa: E402
-
 import lta  # noqa: E402
 from lta.io import evaluate, load_solution, save_solution  # noqa: E402
+from lta.merge import merge_columns  # noqa: E402
 from lta.model import FastModel  # noqa: E402
 from lta.solver import optimize  # noqa: E402
 
+CONFIGS = [(10, 38), (5, 25), (12, 30), (8, 34)]  # (off_max, on_min) të alternuara për diversitet
 
-def run_seed(args):
-    seed, time_budget, frac, stall = args
+
+def collect(args):
+    seed0, total_time, per_run = args
     udp = lta.load_udp()
-    model = FastModel(udp)
-    ships, info = optimize(model, time_budget=time_budget, seed=seed, frac=frac, stall_limit=stall,
-                           verbose=True)
-    return seed, ships, info
-
-
-def polish(udp, model, ships):
-    """Provo të heqësh anije një nga një, duke përdorur vlerësuesin e saktë të udp."""
-    ships = list(ships)
-    changed = True
-    while changed and len(ships) > 1:
-        changed = False
-        for i in range(len(ships)):
-            trial = ships[:i] + ships[i + 1:]
-            if evaluate(udp, model.to_x(trial))[3]:
-                ships, changed = trial, True
-                break
-    return ships
+    models = {c: FastModel(udp, pool="clean", off_max=c[0], on_min=c[1]) for c in CONFIGS}
+    cols, t0, k = set(), time.time(), 0
+    while time.time() - t0 < total_time:
+        m = models[CONFIGS[k % len(CONFIGS)]]
+        optimize(m, time_budget=per_run, seed=seed0 + k, frac=0.3, stall_limit=15, verbose=False, collector=cols)
+        k += 1
+    return cols
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--time", type=float, default=300.0, help="sekonda për çdo farë")
-    ap.add_argument("--seeds", type=int, nargs="+", default=[0])
-    ap.add_argument("--workers", type=int, default=1)
-    ap.add_argument("--frac", type=float, default=0.35, help="pjesa e kandidatëve që vlerësohet në çdo hap")
-    ap.add_argument("--stall", type=int, default=40, help="shkundje pa përmirësim para riniseve")
+    ap.add_argument("--rounds", type=int, default=2)
+    ap.add_argument("--collect-time", type=float, default=300.0)
+    ap.add_argument("--per-run", type=float, default=30.0, help="sekonda për çdo ILS të vetëm")
+    ap.add_argument("--merge-time", type=float, default=600.0)
+    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, default=lta.SOLUTIONS_DIR / "best_x.json")
     args = ap.parse_args()
 
-    jobs = [(s, args.time, args.frac, args.stall) for s in args.seeds]
-    if args.workers > 1 and len(jobs) > 1:
-        with Pool(args.workers) as pool:
-            results = pool.map(run_seed, jobs)
-    else:
-        results = [run_seed(j) for j in jobs]
-
     udp = lta.load_udp()
-    model = FastModel(udp)
-    best = None
-    summary = []
-    for seed, ships, info in results:
-        ships = polish(udp, model, ships) if info["feasible"] else ships
-        x = model.to_x(ships)
-        obj, n, mse, ok = evaluate(udp, x)
-        summary.append({"seed": seed, "num_spacecraft": n, "mse": mse, "feasible": ok,
-                        "seconds": info["seconds"], "history": info["history"]})
-        print(f"seed {seed}: anije={n} mse={mse:.5f} e_vlefshme={ok}")
-        if ok and (best is None or n < best[0]):
-            best = (n, x)
+    model = FastModel(udp, pool="aligned")
+    all_cols = set()
+    x, meta = load_solution(args.out)
+    best = model.from_x(x)
+    all_cols.update((o, round(p, 9)) for o, p in best)
+    print(f"Fillim: {len(best)} anije nga {args.out}", flush=True)
 
-    lta.RESULTS_DIR.mkdir(exist_ok=True)
-    (lta.RESULTS_DIR / "last_run.json").write_text(json.dumps(summary, indent=2))
-
-    if best is None:
-        print("Asnjë zgjidhje e vlefshme nuk u gjet; nuk ruhet asgjë.")
-        return 1
-    # ruaj vetëm nëse është më e mirë se ajo ekzistuese
-    if args.out.exists():
-        _, old = load_solution(args.out)
-        if old.get("feasible") and old["num_spacecraft"] <= best[0]:
-            print(f"Zgjidhja ekzistuese ({old['num_spacecraft']} anije) është njësoj ose më e mirë; nuk e mbishkruaj.")
-            return 0
-    save_solution(args.out, best[1], udp, extra={"time_per_seed": args.time, "seeds": args.seeds})
-    print(f"U ruajt {args.out} me {best[0]} anije.")
-    return 0
+    for rnd in range(args.rounds):
+        jobs = [(args.seed + 1000 * (rnd * args.workers + w), args.collect_time, args.per_run)
+                for w in range(args.workers)]
+        with Pool(args.workers) as pool:
+            for cols in pool.map(collect, jobs):
+                all_cols |= cols
+        print(f"Raundi {rnd + 1}: {len(all_cols)} kolona unike", flush=True)
+        while len(best) > 1:
+            sol = merge_columns(model, all_cols, cap=len(best) - 1, time_limit=args.merge_time)
+            if sol is None:
+                break
+            xs = model.to_x(sol)
+            obj, n, mse, ok = evaluate(udp, xs)
+            if not ok or n >= len(best):
+                break
+            best = sol
+            save_solution(args.out, xs, udp, extra={"method": "ILS column pool + MILP merge"})
+            print(f"  U gjet {n} anije (mse={mse:.5f}); ruajtur në {args.out}", flush=True)
+    print(f"Përfundim: {len(best)} anije")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
