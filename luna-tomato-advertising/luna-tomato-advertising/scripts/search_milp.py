@@ -38,6 +38,9 @@ def main():
     parser.add_argument("--off-max", type=int, default=25)
     parser.add_argument("--on-min", type=int, default=10)
     parser.add_argument("--out", type=Path, default=lta.SOLUTIONS_DIR / "best_x.json")
+    parser.add_argument("--seed-solution", type=Path,
+                        default=lta.SOLUTIONS_DIR / "search_29_checkpoint.json",
+                        help="include columns from a saved fixed-K near-solution")
     args = parser.parse_args()
     if args.ships < 1 or args.per_orbit < 1 or args.time <= 0:
         parser.error("ships, per-orbit and time must be positive")
@@ -61,6 +64,9 @@ def main():
         columns.update((orb, phase) for orb, phase, _ in bucket[:args.per_orbit])
     incumbent_x, _ = load_solution(args.out)
     columns.update(model.from_x(incumbent_x))
+    if args.seed_solution and args.seed_solution.exists():
+        seed_x, _ = load_solution(args.seed_solution)
+        columns.update(model.from_x(seed_x))
     print(f"Candidate pool: {len(columns)} orbit-phase columns", flush=True)
 
     merged = merge_columns(model, columns, cap=args.ships,
