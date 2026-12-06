@@ -15,14 +15,14 @@ DRO, Lyapunov dhe Axial, që të rindërtojnë sinjalin Morse të mesazhit `"Tom
 
 | | |
 |---|---|
-| Anije në zgjidhjen më të mirë | **39** (3 DRO, 27 Lyapunov, 9 Axial; 34 orbita të ndryshme) |
-| MSE | 0.0498 (pragu 0.05) → **e vlefshme** sipas `udp.fitness` zyrtare |
-| Koha | 2 fara × 540 s (2 bërthama CPU); fara 1 → 40 anije, fara 2 → 39 anije |
+| Anije në zgjidhjen më të mirë | **31** |
+| MSE | 0.048708 (pragu 0.05) → **e vlefshme** sipas `udp.fitness` zyrtare |
+| Objektivi i radhës | 28 anije |
 | Zgjidhja | [`solutions/best_x.json`](solutions/best_x.json) |
 | Vizualizimi | [`results/signal.png`](results/signal.png) |
 
 Për krahasim, leaderboard-i zyrtar që pamë (nëntor 2026) kishte rezultatin më të mirë **28** anije, dhe vendet 5–10 me
-32, 34, 35, 36, 37 dhe 42. Zgjidhja jonë me 39 anije është pra një rezultat i mesëm, jo i kreut. Rezultatet e ekzekutimeve varen nga fara dhe koha;
+32, 34, 35, 36, 37 dhe 42. Zgjidhja jonë aktuale me 31 anije mbetet mbi objektivin 28; rezultatet varen nga fara dhe koha;
 më shumë kohë ose fara mund ta përmirësojnë (shih "Përmirësime të mundshme").
 
 ![sinjali](results/signal.png)
@@ -55,16 +55,17 @@ luna-tomato-advertising/
 
 ## Si të ekzekutohet
 
-```bash
-python -m venv .venv && source .venv/bin/activate     # (Windows: .venv\Scripts\activate)
-pip install -r requirements.txt
+```powershell
+# Nga folderi i projektit (luna-tomato-advertising/luna-tomato-advertising)
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-python scripts/evaluate.py solutions/best_x.json      # verifiko zgjidhjen e ruajtur
-python scripts/solve.py --time 600 --seeds 0 1 --workers 2   # kërko zgjidhje (ruan vetëm nëse është më e mirë)
-python scripts/plot_solution.py                       # results/signal.png
-python scripts/make_submission.py                     # solutions/my_submission.json
-python -m pytest -q                                   # teste (~90 s; përfshin një provë të shpejtë të zgjidhësit)
+.\.venv\Scripts\python.exe scripts\evaluate.py solutions\best_x.json
+.\.venv\Scripts\python.exe scripts\plot_solution.py
+.\.venv\Scripts\python.exe scripts\solve.py --rounds 2 --collect-time 300 --merge-time 600 --workers 2
 ```
+
+Zgjidhësi punon për kohën e caktuar te `--collect-time` dhe `--merge-time`; përdor `--help` për opsionet. `make_submission.py` kërkon ndihmësin zyrtar të ESA-s ose përgatit JSON për ngarkim manual.
 
 **Për `heyoka`:** `official_udp.py` e importon `heyoka`, por e përdor vetëm për integrimin numerik të orbitave
 (`propagate_orbit`, `plot_orbits`), jo për `fitness`. Nëse `heyoka` nuk është i instaluar, `lta/__init__.py`
@@ -82,8 +83,7 @@ Afati zyrtar i garës (30 qershor 2026) ka kaluar: dorëzimet pranohen ende, por
 2. **572 mijë kandidatë** (anije+fazë) ku një kuti përputhet me një qelizë ON të Morse; kostoja e shtimit të secilit
    vlerësohet me prefiks-shuma në ~24 ms për të gjithë.
 3. **Greedy ngec** (45 anije, gabim 300 > 135), sepse kutitë e rreme nuk hiqen më. Prandaj përdorim
-   **Iterated Local Search**: zbritje koordinative (hiq dhe ri-vendos çdo anije), shkundje (ruin & recreate),
-   zvogëlim i K sa herë që zgjidhja është e vlefshme, dhe rinisje nga zgjidhja më e mirë.
+   **Iterated Local Search**: zbritje koordinative, tronditje tabu që shmang kthimin e menjëhershëm te anijet e hequra, pranim annealing të lëvizjeve më të dobëta dhe bashkim kolonash me MILP.
 
 Detajet: [`docs/algorithm.md`](docs/algorithm.md).
 

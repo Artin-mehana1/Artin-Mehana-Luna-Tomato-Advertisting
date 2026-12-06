@@ -14,6 +14,8 @@ Problemi: zgjidh bashkësinë më të vogël të anijeve (orbitë + fazë) ashtu
 """
 import time
 from dataclasses import dataclass, field
+from itertools import combinations
+from pathlib import Path
 
 import numpy as np
 
@@ -68,9 +70,9 @@ class State:
         return [(s[0], s[1]) for s in self.ships]
 
 
-def best_insert(st, rng, frac):
+def best_insert(st, rng, frac, forbidden=None):
     Wc = st.model.prefix_weights(st.cnt)
-    return st.model.best_rows(Wc, st.full_mask(), rng, frac)
+    return st.model.best_rows(Wc, st.full_mask(), rng, frac, forbidden)
 
 
 def descend(st, rng, frac, deadline, max_passes=20):
@@ -95,22 +97,30 @@ def descend(st, rng, frac, deadline, max_passes=20):
             return
 
 
-def least_harmful(st):
+def least_harmful(st, rng, top_k=8):
     errs = [st.model.error(st.cnt - s[2]) for s in st.ships]
-    return int(np.argmin(errs)), min(errs)
+    order = np.argsort(errs)
+    pool = order[:min(top_k, len(order))]
+    i = int(rng.choice(pool))
+    return i, errs[i]
 
 
 def kick(st, rng, frac, r):
     removed = 0
+    forbidden = set()
     for _ in range(min(r, st.K)):
-        st.pop(int(rng.integers(st.K)))
+        orb, phase, _ = st.pop(int(rng.integers(st.K)))
+        forbidden.add((int(orb), round(float(phase), 9)))
         removed += 1
     for _ in range(removed):
-        _, cand = best_insert(st, rng, frac)
+        forbidden.update((int(orb), round(float(phase), 9)) for orb, phase in st.pairs())
+        _, cand = best_insert(st, rng, frac, forbidden)
+        if cand is None:
+            _, cand = best_insert(st, rng, frac)
         st.add(*cand)
 
 
-def optimize(model, time_budget=300.0, seed=0, frac=0.35, stall_limit=40, verbose=True):
+def optimize(model, time_budget=300.0, seed=0, frac=0.35, stall_limit=40, verbose=True, collector=None):
     """Kthen (ships, info). `ships` = listë (orb, ph) e zgjidhjes më të mirë të vlefshme."""
     rng = np.random.default_rng(seed)
     t0 = time.time()
@@ -119,28 +129,55 @@ def optimize(model, time_budget=300.0, seed=0, frac=0.35, stall_limit=40, verbos
     log = (lambda *a: print(f"[{time.time() - t0:6.1f}s]", *a, flush=True)) if verbose else (lambda *a: None)
 
     st = State(model)
-    # 1) greedy fillestar
-    while True:
-        cost, cand = best_insert(st, rng, 1.0)
-        if cost >= 0:
-            break
-        st.add(*cand)
-    log(f"greedy: K={st.K} gabim={st.err()} (kufiri {limit})")
-
     best = None  # (K, ships, err)
+
+    # Reuse the repository's verified incumbent when available. This avoids
+    # spending the entire budget rediscovering a feasible starting point.
+    incumbent_path = Path(__file__).resolve().parents[2] / "solutions" / "best_x.json"
+    try:
+        from .io import load_solution
+
+        incumbent_x, _ = load_solution(incumbent_path)
+        incumbent = model.from_x(incumbent_x)
+        candidate = State(model)
+        for orb, phase in incumbent:
+            candidate.add(orb, phase)
+        if candidate.K and candidate.err() <= limit and np.all(candidate.orb_count <= model.max_per_orbit):
+            st = candidate
+            best = (st.K, st.pairs(), st.err())
+            log(f"nisje nga zgjidhja e ruajtur: K={st.K}, gabim={st.err()}")
+    except (OSError, ValueError, KeyError, TypeError, IndexError, UnicodeError):
+        pass
+
+    if best is None:
+        # 1) greedy fillestar
+        while True:
+            cost, cand = best_insert(st, rng, 1.0)
+            if cost >= 0:
+                break
+            st.add(*cand)
+        log(f"greedy: K={st.K} gabim={st.err()} (kufiri {limit})")
+
     stall, cur_err = 0, None
+    drop_depth = 1
     history = []
+    collect_limit = limit + max(10, model.T // 100)
     while time.time() < deadline:
         descend(st, rng, frac, deadline)
         e = st.err()
+        if collector is not None and e <= collect_limit:
+            collector.update(st.pairs())
         if e <= limit:
             if best is None or st.K < best[0]:
                 best = (st.K, st.pairs(), e)
+                drop_depth = 1
                 history.append((time.time() - t0, st.K, e))
                 log(f"E VLEFSHME: K={st.K} gabim={e}")
             if st.K <= 1:
                 break
-            i, _ = least_harmful(st)
+            # Randomize among near-best deletions so parallel runs explore
+            # different 30-ship neighborhoods instead of repeating one path.
+            i, _ = least_harmful(st, rng)
             st.pop(i)
             stall, cur_err = 0, None
             continue
@@ -150,9 +187,11 @@ def optimize(model, time_budget=300.0, seed=0, frac=0.35, stall_limit=40, verbos
         snap = st.snapshot()
         base = st.err()
         while time.time() < deadline and stall < stall_limit:
-            kick(st, rng, frac, int(rng.integers(1, 4)))
+            kick(st, rng, frac, int(rng.integers(1, min(6, st.K) + 1)))
             descend(st, rng, frac, deadline, max_passes=3)
             e2 = st.err()
+            if collector is not None and e2 <= collect_limit:
+                collector.update(st.pairs())
             if e2 <= limit:
                 break
             if e2 < base:
@@ -160,6 +199,10 @@ def optimize(model, time_budget=300.0, seed=0, frac=0.35, stall_limit=40, verbos
                 if verbose and base < cur_err:
                     cur_err = base
                     log(f"  K={st.K} gabim -> {base}")
+            elif rng.random() < np.exp((base - e2) / 4.0):
+                # Simulated-annealing step: keep a slightly worse state for
+                # the next shake, while preserving `snap` as the best state.
+                stall += 1
             else:
                 st.restore(snap)
                 stall += 1
@@ -176,12 +219,88 @@ def optimize(model, time_budget=300.0, seed=0, frac=0.35, stall_limit=40, verbos
                 st = State(model)
                 for o, ph in best[1]:
                     st.add(o, ph)
-                st.pop(int(rng.integers(st.K)))
+                # If a fleet size is hard to make feasible, also search
+                # deeper cardinalities instead of restarting at K-1 forever.
+                remove_count = min(drop_depth, st.K - 1)
+                for _ in range(remove_count):
+                    st.pop(int(rng.integers(st.K)))
+                drop_depth = min(drop_depth + 1, max(1, best[0] - 1))
                 cur_err = None
-                log(f"riniset nga K={best[0]}, provoj K={st.K}")
+                log(f"riniset nga K={best[0]}, provoj K={st.K} (heq {remove_count})")
 
     info = {"seconds": time.time() - t0, "history": history,
             "feasible": best is not None}
     if best is None:
         return st.pairs(), {**info, "K": st.K, "err": st.err()}
     return best[1], {**info, "K": best[0], "err": best[2]}
+
+
+def optimize_fixed_k(model, initial_ships, target_k, time_budget=300.0, seed=0,
+                     frac=0.35, stall_limit=20, verbose=True):
+    """Search for a feasible fleet with exactly ``target_k`` ships.
+
+    The best subsets of the supplied incumbent are tried first, followed by
+    tabu ruin-and-recreate moves with simulated-annealing acceptance.
+    """
+    ships = list(initial_ships)
+    if not 1 <= target_k <= len(ships):
+        raise ValueError("target_k must be between 1 and len(initial_ships)")
+
+    rng = np.random.default_rng(seed)
+    t0 = time.time()
+    deadline = t0 + time_budget
+    masks = [model.mask_counts(o, phase) for o, phase in ships]
+    candidates = []
+    for keep in combinations(range(len(ships)), target_k):
+        counts = np.zeros(model.T, dtype=np.int32)
+        for i in keep:
+            counts += masks[i]
+        candidates.append((model.error(counts), keep))
+    candidates.sort(key=lambda item: item[0])
+    log = (lambda *a: print(f"[{time.time() - t0:6.1f}s]", *a, flush=True)) if verbose else (lambda *a: None)
+    best_error = int(candidates[0][0])
+    best_ships = [ships[i] for i in candidates[0][1]]
+    attempt = 0
+
+    while time.time() < deadline:
+        # Systematically visit each low-error deletion set once, then diversify.
+        if attempt < min(len(candidates), 100):
+            _, keep = candidates[attempt]
+        else:
+            _, keep = candidates[int(rng.integers(0, min(len(candidates), 100)))]
+        st = State(model)
+        for i in keep:
+            st.add(*ships[i])
+
+        descend(st, rng, frac, deadline)
+        error = st.err()
+        if error < best_error:
+            best_error = error
+            best_ships = st.pairs()
+        if error <= model.limit:
+            return st.pairs(), {"seconds": time.time() - t0, "feasible": True,
+                                "K": st.K, "err": error, "attempts": attempt + 1}
+
+        snap, base, stall = st.snapshot(), error, 0
+        while time.time() < deadline and stall < stall_limit:
+            kick(st, rng, frac, int(rng.integers(1, min(7, st.K) + 1)))
+            descend(st, rng, frac, deadline, max_passes=4)
+            error = st.err()
+            if error < best_error:
+                best_error = error
+                best_ships = st.pairs()
+            if error <= model.limit:
+                return st.pairs(), {"seconds": time.time() - t0, "feasible": True,
+                                    "K": st.K, "err": error, "attempts": attempt + 1}
+            if error < base:
+                snap, base, stall = st.snapshot(), error, 0
+            elif rng.random() < np.exp((base - error) / 4.0):
+                stall += 1
+            else:
+                st.restore(snap)
+                stall += 1
+        attempt += 1
+        log(f"K={target_k}, tentativa={attempt}, gabimi më i mirë={best_error}")
+
+    return best_ships, {"seconds": time.time() - t0, "feasible": False,
+                        "K": target_k, "err": best_error, "attempts": attempt}

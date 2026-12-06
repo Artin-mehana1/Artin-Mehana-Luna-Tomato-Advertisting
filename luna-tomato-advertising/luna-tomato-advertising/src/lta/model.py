@@ -178,7 +178,7 @@ class FastModel:
         pad[self.W: self.W + self.T] = w
         return np.concatenate([[0], np.cumsum(pad)]).astype(np.int32)
 
-    def best_rows(self, Wc, full, rng, frac=1.0):
+    def best_rows(self, Wc, full, rng, frac=1.0, forbidden=None):
         """Kandidati me kosto më të vogël (ndryshimi i gabimit nëse shtohet) në një nënbashkësi rastësore."""
         best_c, best = np.inf, None
         for gr in self.groups:
@@ -194,6 +194,14 @@ class FastModel:
                 cost = cost + (Wc[gr.b2[sl]] - Wc[gr.a2[sl]]).sum(1)
             if full is not None:
                 cost = cost + 10 ** 6 * full[gr.orb[sl]]
+            if forbidden:
+                cost = cost.astype(np.float64, copy=False)
+                blocked = np.zeros(len(cost), dtype=bool)
+                for orb, phase in forbidden:
+                    blocked |= (gr.orb[sl] == orb) & (np.abs(gr.ph[sl] - phase) <= 1e-9)
+                cost[blocked] = np.inf
+            if not np.any(np.isfinite(cost)):
+                continue
             j = int(np.argmin(cost))
             if cost[j] < best_c:
                 best_c, best = int(cost[j]), (int(gr.orb[s + j]), float(gr.ph[s + j]))

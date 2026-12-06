@@ -20,8 +20,10 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 
 def merge_columns(model, cols, cap, time_limit=600.0, verbose=True):
     """cols: kolekcion çiftesh (orb, ph). Kthen listën e zgjedhur (orb, ph) ose None nëse MILP s'gjen zgjidhje."""
-    cols = sorted(cols)
+    cols = sorted(set((int(orb), float(phase)) for orb, phase in cols))
     n = len(cols)
+    if n == 0 or cap <= 0:
+        return None
     T = model.T
     on_idx = np.nonzero(model.target)[0]
     off_idx = np.nonzero(~model.target)[0]
@@ -59,7 +61,9 @@ def merge_columns(model, cols, cap, time_limit=600.0, verbose=True):
             LinearConstraint(M3.tocsr(), -np.inf, 0),
             LinearConstraint(M4.tocsr(), -np.inf, model.max_per_orbit),
             LinearConstraint(M5, -np.inf, cap)]
-    integrality = np.concatenate([np.ones(n), np.zeros(NON + NOFF)])
+    # x and y are binary: y must describe actual ON-sample coverage, not a
+    # fractional relaxation that could make an infeasible signal look valid.
+    integrality = np.concatenate([np.ones(n + NON), np.zeros(NOFF)])
     t = time.time()
     res = milp(np.concatenate([np.ones(n), np.zeros(NON + NOFF)]), constraints=cons, integrality=integrality,
                bounds=Bounds(0, 1), options={"time_limit": time_limit, "disp": False})
