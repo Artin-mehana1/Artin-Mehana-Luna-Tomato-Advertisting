@@ -38,10 +38,13 @@ class Group:
 
 
 class FastModel:
-    def __init__(self, udp, pool="aligned", off_max=5, on_min=25):
+    def __init__(self, udp, pool="aligned", off_max=5, on_min=25, phase_refine=1.0):
         """pool: "aligned" (kuti të përputhura me qelizat), "clean" (të gjitha fazat me rezolucion ~1 kampion,
         të filtruara: <= off_max kampione OFF të mbuluar dhe >= on_min kampione ON të mbuluar) ose "both"."""
+        if phase_refine < 1.0:
+            raise ValueError("phase_refine must be at least 1")
         self.pool, self.off_max, self.on_min = pool, off_max, on_min
+        self.phase_refine = float(phase_refine)
         self.udp = udp
         self.T = len(udp.t)
         self.dt_nd = udp.dt * 86400.0 / udp.TU
@@ -130,6 +133,7 @@ class FastModel:
         """Të gjitha fazat (hap ~1 kampion për kutinë më të shpejtë) me pak kuti të rreme dhe shumë të sakta."""
         T, W = self.T, self.W
         n = int(np.ceil(p1)) * 2 if p2 is None else int(np.ceil(TWO_PI * max(p2, p1 / TWO_PI)))
+        n = int(np.ceil(n * self.phase_refine))
         ph = np.linspace(0.0, TWO_PI, n, endpoint=False)
         on = off = 0
         for c, p in ((1.0 - ph / TWO_PI) * p1, p1), (None if p2 is None else (ph + np.pi) * p2, p2):
