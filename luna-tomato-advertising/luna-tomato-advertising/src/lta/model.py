@@ -182,9 +182,10 @@ class FastModel:
         pad[self.W: self.W + self.T] = w
         return np.concatenate([[0], np.cumsum(pad)]).astype(np.int32)
 
-    def best_rows(self, Wc, full, rng, frac=1.0, forbidden=None):
+    def best_rows(self, Wc, full, rng, frac=1.0, forbidden=None, explore_window=0):
         """Kandidati me kosto më të vogël (ndryshimi i gabimit nëse shtohet) në një nënbashkësi rastësore."""
         best_c, best = np.inf, None
+        near_best = []
         for gr in self.groups:
             n = gr.n
             if frac < 1.0:
@@ -206,9 +207,21 @@ class FastModel:
                 cost[blocked] = np.inf
             if not np.any(np.isfinite(cost)):
                 continue
-            j = int(np.argmin(cost))
-            if cost[j] < best_c:
-                best_c, best = int(cost[j]), (int(gr.orb[s + j]), float(gr.ph[s + j]))
+            if explore_window > 0:
+                local_best = float(np.min(cost))
+                js = np.flatnonzero(cost <= local_best + explore_window)
+                if len(js) > 32:
+                    js = rng.choice(js, size=32, replace=False)
+                near_best.extend((float(cost[j]), int(gr.orb[s + j]), float(gr.ph[s + j])) for j in js)
+            else:
+                j = int(np.argmin(cost))
+                if cost[j] < best_c:
+                    best_c, best = int(cost[j]), (int(gr.orb[s + j]), float(gr.ph[s + j]))
+        if explore_window > 0 and near_best:
+            global_best = min(item[0] for item in near_best)
+            choices = [item for item in near_best if item[0] <= global_best + explore_window]
+            value, orb, phase = choices[int(rng.integers(len(choices)))]
+            return value, (orb, phase)
         return best_c, best
 
     def error(self, cnt):

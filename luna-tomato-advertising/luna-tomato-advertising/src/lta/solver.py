@@ -70,9 +70,9 @@ class State:
         return [(s[0], s[1]) for s in self.ships]
 
 
-def best_insert(st, rng, frac, forbidden=None):
+def best_insert(st, rng, frac, forbidden=None, explore_window=0):
     Wc = st.model.prefix_weights(st.cnt)
-    return st.model.best_rows(Wc, st.full_mask(), rng, frac, forbidden)
+    return st.model.best_rows(Wc, st.full_mask(), rng, frac, forbidden, explore_window)
 
 
 def descend(st, rng, frac, deadline, max_passes=20):
@@ -105,7 +105,7 @@ def least_harmful(st, rng, top_k=8):
     return i, errs[i]
 
 
-def kick(st, rng, frac, r):
+def kick(st, rng, frac, r, explore_window=8):
     removed = 0
     forbidden = set()
     for _ in range(min(r, st.K)):
@@ -114,7 +114,8 @@ def kick(st, rng, frac, r):
         removed += 1
     for _ in range(removed):
         forbidden.update((int(orb), round(float(phase), 9)) for orb, phase in st.pairs())
-        _, cand = best_insert(st, rng, frac, forbidden)
+        _, cand = best_insert(st, rng, frac, forbidden,
+                              explore_window=int(rng.integers(2, explore_window + 1)))
         if cand is None:
             _, cand = best_insert(st, rng, frac)
         st.add(*cand)
@@ -236,7 +237,8 @@ def optimize(model, time_budget=300.0, seed=0, frac=0.35, stall_limit=40, verbos
 
 
 def optimize_fixed_k(model, initial_ships, target_k, time_budget=300.0, seed=0,
-                     frac=0.35, stall_limit=20, verbose=True):
+                     frac=0.35, stall_limit=20, verbose=True, start_offset=0,
+                     collector=None):
     """Search for a feasible fleet with exactly ``target_k`` ships.
 
     The best subsets of the supplied incumbent are tried first, followed by
@@ -258,14 +260,16 @@ def optimize_fixed_k(model, initial_ships, target_k, time_budget=300.0, seed=0,
         candidates.append((model.error(counts), keep))
     candidates.sort(key=lambda item: item[0])
     log = (lambda *a: print(f"[{time.time() - t0:6.1f}s]", *a, flush=True)) if verbose else (lambda *a: None)
-    best_error = int(candidates[0][0])
-    best_ships = [ships[i] for i in candidates[0][1]]
+    best_error = float("inf")
+    best_ships = []
     attempt = 0
+    collect_limit = model.limit + max(50, model.T // 30)
 
     while time.time() < deadline:
         # Systematically visit each low-error deletion set once, then diversify.
         if attempt < min(len(candidates), 100):
-            _, keep = candidates[attempt]
+            candidate_index = (attempt + start_offset) % min(len(candidates), 100)
+            _, keep = candidates[candidate_index]
         else:
             _, keep = candidates[int(rng.integers(0, min(len(candidates), 100)))]
         st = State(model)
@@ -274,6 +278,8 @@ def optimize_fixed_k(model, initial_ships, target_k, time_budget=300.0, seed=0,
 
         descend(st, rng, frac, deadline)
         error = st.err()
+        if collector is not None and error <= collect_limit and len(collector) < 5000:
+            collector.update(st.pairs())
         if error < best_error:
             best_error = error
             best_ships = st.pairs()
@@ -283,9 +289,11 @@ def optimize_fixed_k(model, initial_ships, target_k, time_budget=300.0, seed=0,
 
         snap, base, stall = st.snapshot(), error, 0
         while time.time() < deadline and stall < stall_limit:
-            kick(st, rng, frac, int(rng.integers(1, min(7, st.K) + 1)))
-            descend(st, rng, frac, deadline, max_passes=4)
+            kick(st, rng, frac, int(rng.integers(2, min(13, st.K) + 1)), explore_window=20)
+            descend(st, rng, frac, deadline, max_passes=8)
             error = st.err()
+            if collector is not None and error <= collect_limit and len(collector) < 5000:
+                collector.update(st.pairs())
             if error < best_error:
                 best_error = error
                 best_ships = st.pairs()
@@ -302,5 +310,111 @@ def optimize_fixed_k(model, initial_ships, target_k, time_budget=300.0, seed=0,
         attempt += 1
         log(f"K={target_k}, tentativa={attempt}, gabimi më i mirë={best_error}")
 
+    if not best_ships:
+        best_error, keep = candidates[start_offset % len(candidates)]
+        best_ships = [ships[i] for i in keep]
     return best_ships, {"seconds": time.time() - t0, "feasible": False,
-                        "K": target_k, "err": best_error, "attempts": attempt}
+                        "K": target_k, "err": int(best_error), "attempts": attempt}
+
+
+def optimize_genetic_fixed_k(model, initial_ships, target_k, time_budget=300.0,
+                             seed=0, population_size=16, frac=1.0,
+                             collector=None, verbose=False):
+    """Memetic search for a fixed fleet size using crossover and ruin/recreate."""
+    ships = list(initial_ships)
+    if not 1 <= target_k <= len(ships):
+        raise ValueError("target_k must be between 1 and len(initial_ships)")
+    rng = np.random.default_rng(seed)
+    t0 = time.time()
+    deadline = t0 + time_budget
+    masks = [model.mask_counts(o, phase) for o, phase in ships]
+    scored_subsets = []
+    for keep in combinations(range(len(ships)), target_k):
+        counts = np.zeros(model.T, dtype=np.int32)
+        for i in keep:
+            counts += masks[i]
+        scored_subsets.append((model.error(counts), keep))
+    scored_subsets.sort(key=lambda pair: pair[0])
+
+    population = []
+    seen = set()
+    best_error, best_ships = float("inf"), []
+    collect_limit = model.limit + max(50, model.T // 30)
+
+    def signature(pairs):
+        return tuple(sorted((int(o), round(float(p), 8)) for o, p in pairs))
+
+    def register(st):
+        nonlocal best_error, best_ships
+        error = st.err()
+        pairs = st.pairs()
+        if error < best_error:
+            best_error, best_ships = error, pairs
+        if collector is not None and error <= collect_limit and len(collector) < 5000:
+            collector.update(pairs)
+        if error <= model.limit:
+            return error, pairs, True
+        key = signature(pairs)
+        if key not in seen:
+            seen.add(key)
+            population.append((error, pairs))
+            population.sort(key=lambda item: item[0])
+            del population[population_size:]
+        return error, pairs, False
+
+    # Seed with the best deletion sets and a random spread across the rest.
+    seed_count = min(len(scored_subsets), population_size)
+    selected = list(range(min(seed_count // 2, len(scored_subsets))))
+    if seed_count > len(selected):
+        tail = np.arange(len(selected), len(scored_subsets))
+        selected.extend(int(i) for i in rng.choice(tail, size=seed_count - len(selected), replace=False))
+    for idx in selected:
+        if time.time() >= deadline:
+            break
+        _, keep = scored_subsets[idx]
+        st = State(model)
+        for i in keep:
+            st.add(*ships[i])
+        descend(st, rng, frac, deadline, max_passes=2)
+        _, _, feasible = register(st)
+        if feasible:
+            return st.pairs(), {"seconds": time.time() - t0, "feasible": True,
+                                "K": target_k, "err": st.err(), "generations": 0}
+
+    generation = 0
+    while time.time() < deadline and population:
+        generation += 1
+        parent_count = min(len(population), max(4, population_size // 2))
+        a = population[int(rng.integers(parent_count))][1]
+        b = population[int(rng.integers(parent_count))][1]
+        genes = list(set(a) | set(b))
+        rng.shuffle(genes)
+        chosen = []
+        orbit_counts = np.zeros(model.n_orbits, dtype=np.int16)
+        for gene in genes:
+            if len(chosen) >= target_k:
+                break
+            if orbit_counts[gene[0]] < model.max_per_orbit and rng.random() < 0.65:
+                chosen.append(gene)
+                orbit_counts[gene[0]] += 1
+        st = State(model)
+        for orb, phase in chosen:
+            st.add(orb, phase)
+        while st.K < target_k:
+            blocked = {(int(o), round(float(p), 9)) for o, p in st.pairs()}
+            _, candidate = best_insert(st, rng, frac, blocked,
+                                       explore_window=int(rng.integers(4, 21)))
+            if candidate is None:
+                _, candidate = best_insert(st, rng, frac)
+            st.add(*candidate)
+        kick(st, rng, frac, int(rng.integers(2, min(13, st.K) + 1)), explore_window=20)
+        descend(st, rng, frac, deadline, max_passes=8)
+        error, _, feasible = register(st)
+        if feasible:
+            return st.pairs(), {"seconds": time.time() - t0, "feasible": True,
+                                "K": target_k, "err": error, "generations": generation}
+        if verbose and generation % 10 == 0:
+            print(f"generation={generation} best_error={best_error} pool={len(population)}", flush=True)
+
+    return best_ships, {"seconds": time.time() - t0, "feasible": False,
+                        "K": target_k, "err": int(best_error), "generations": generation}
