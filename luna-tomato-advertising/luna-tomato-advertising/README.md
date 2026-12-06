@@ -15,14 +15,14 @@ DRO, Lyapunov dhe Axial, që të rindërtojnë sinjalin Morse të mesazhit `"Tom
 
 | | |
 |---|---|
-| Anije në zgjidhjen më të mirë | **31** |
-| MSE | 0.048708 (pragu 0.05) → **e vlefshme** sipas `udp.fitness` zyrtare |
+| Anije në zgjidhjen më të mirë | **30** |
+| MSE | 0.049815 (pragu 0.05) → **e vlefshme** sipas `udp.fitness` zyrtare |
 | Objektivi i radhës | 28 anije |
 | Zgjidhja | [`solutions/best_x.json`](solutions/best_x.json) |
 | Vizualizimi | [`results/signal.png`](results/signal.png) |
 
 Për krahasim, leaderboard-i zyrtar që pamë (nëntor 2026) kishte rezultatin më të mirë **28** anije, dhe vendet 5–10 me
-32, 34, 35, 36, 37 dhe 42. Zgjidhja jonë aktuale me 31 anije mbetet mbi objektivin 28; rezultatet varen nga fara dhe koha;
+32, 34, 35, 36, 37 dhe 42. Zgjidhja jonë aktuale me 30 anije mbetet mbi objektivin 28; rezultatet varen nga fara dhe koha;
 më shumë kohë ose fara mund ta përmirësojnë (shih "Përmirësime të mundshme").
 
 ![sinjali](results/signal.png)
@@ -63,6 +63,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe scripts\evaluate.py solutions\best_x.json
 .\.venv\Scripts\python.exe scripts\plot_solution.py
 .\.venv\Scripts\python.exe scripts\solve.py --rounds 2 --collect-time 300 --merge-time 600 --workers 2
+.\.venv\Scripts\python.exe scripts\search_fixed.py --ships 29 --time 300 --workers 2
 ```
 
 Zgjidhësi punon për kohën e caktuar te `--collect-time` dhe `--merge-time`; përdor `--help` për opsionet. `make_submission.py` kërkon ndihmësin zyrtar të ESA-s ose përgatit JSON për ngarkim manual.

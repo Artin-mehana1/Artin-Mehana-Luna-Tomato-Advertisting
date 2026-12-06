@@ -15,6 +15,9 @@ To search for a better solution:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\solve.py --rounds 2 --collect-time 300 --merge-time 600 --workers 2
+.\.venv\Scripts\python.exe scripts\search_fixed.py --ships 29 --time 300 --workers 2
 ```
+
+`search_fixed.py` tries a fixed fleet size and keeps its best near-feasible checkpoint between runs.
 
 Use `--help` after `solve.py` to see all options. The search duration depends on `--rounds`, `--collect-time`, and `--merge-time`.
